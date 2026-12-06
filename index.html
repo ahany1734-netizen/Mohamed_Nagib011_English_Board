@@ -527,7 +527,39 @@ function shapeDraw(c,s){
     case 'axes':{const mx=x0+dx/2,my=y0+dy/2;line(x0,my,x1,my);head(c,x0,my,x1,my,s.w);line(mx,y1,mx,y0);head(c,mx,y1,mx,y0,s.w);break}
   }
 }
+/* ---- كتابة/تظليل مربوط بصفحة PDF: الإحداثيات بوحدات الصفحة (عرضها 1000) فتتحرك مع التمرير والتكبير ---- */
+function paMap(pa){
+  const g=pa&&pa.g;if(!g||g.dead||!g.pcs||g.els[1].style.display==='none')return null;
+  const c=g.pcs[pa.n-1];if(!c||!c.isConnected)return null;
+  const cr=cv.getBoundingClientRect(),r=c.getBoundingClientRect(),b=g.pm.getBoundingClientRect();
+  return{ox:r.left-cr.left,oy:r.top-cr.top,k:r.width/1000||1,cx:b.left-cr.left,cy:b.top-cr.top,cw:b.width,ch:b.height};
+}
+function paConv(o,fx,fy,fw,pa){
+  const r={...o,w:fw(o.w)};if(pa)r.pa=pa;else delete r.pa;
+  if(o.pts)r.pts=o.pts.map(q=>[fx(q[0]),fy(q[1])]);
+  else if(o.a)r.a=[fx(o.a[0]),fy(o.a[1]),fx(o.a[2]),fy(o.a[3])];
+  else{r.x=fx(o.x);r.y=fy(o.y)}
+  return r;
+}
+const paScr=(o,m)=>paConv(o,v=>v*m.k+m.ox,v=>v*m.k+m.oy,w=>w*m.k,null);
+const paUnits=(o,m,pa)=>paConv(o,v=>(v-m.ox)/m.k,v=>(v-m.oy)/m.k,w=>w/m.k,pa);
+const paAny=g=>{try{return P().s.some(s=>s.pa&&s.pa.g===g)}catch(e){return false}};
+function paTry(s){
+  if(s.pa||!(s.k==='pen'||s.k==='hl'||s.k==='shape'||s.k==='text'))return;
+  const f=s.pts?s.pts[0]:s.a?[s.a[0],s.a[1]]:[s.x+2,s.y+2],cr=cv.getBoundingClientRect(),cx=f[0]+cr.left,cy=f[1]+cr.top,ws=P().wp||[];
+  for(let i=ws.length-1;i>=0;i--){
+    const g=ws[i];if(!g.pm||!g.pcs||g.els[1].style.display==='none')continue;
+    const b=g.pm.getBoundingClientRect();if(cx<b.left||cx>b.right||cy<b.top||cy>b.bottom)continue;
+    let bn=-1,bd=1e9;g.pcs.forEach((c,j)=>{const r=c.getBoundingClientRect(),d=cy<r.top?r.top-cy:cy>r.bottom?cy-r.bottom:0;if(d<bd){bd=d;bn=j}});
+    if(bn<0)return;const pa={g,n:bn+1},m=paMap(pa);if(!m)return;
+    Object.assign(s,paUnits(s,m,pa));return;
+  }
+}
 function draw(c,s){
+  if(s.pa){const m=paMap(s.pa);if(!m||m.cw<=0||m.ch<=0)return;c.save();c.beginPath();c.rect(m.cx,m.cy,m.cw,m.ch);c.clip();c.translate(m.ox,m.oy);c.scale(m.k,m.k);draw0(c,s);c.restore();return}
+  draw0(c,s);
+}
+function draw0(c,s){
   c.save();
   if(s.k==='img'){
     const x0=Math.min(s.a[0],s.a[2]),y0=Math.min(s.a[1],s.a[3]),iw=Math.abs(s.a[2]-s.a[0]),ih=Math.abs(s.a[3]-s.a[1]);
@@ -549,7 +581,7 @@ function draw(c,s){
 }
 /* ترتيب الطبقات حسب وقت الإدراج: كل فيديو بيفصل طبقتين من السبورة (اللي اتحط قبله تحته، واللي اتحط بعده فوقه) */
 const layCv=[];
-const vSorted=()=>(P().v||[]).slice().sort((a,b)=>a.idx-b.idx);
+const vSorted=()=>[...(P().v||[]),...(P().wp||[])].sort((a,b)=>a.idx-b.idx);
 function layerCanvas(k){
   let c=layCv[k];if(!c){c=document.createElement('canvas');c.className='lay';$('#wrap').appendChild(c);layCv[k]=c}
   if(c.width!==W*D||c.height!==H*D){c.width=W*D;c.height=H*D}
@@ -567,7 +599,7 @@ function rebuild(keep){if(!keep)sel=[];
     const c=layerCanvas(k),x=c.getContext('2d');
     x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,c.width,c.height);x.setTransform(D,0,0,D,0,0);
     for(let i=from;i<L.length;i++){const q=L[i];if((i<v.idx||q.k==='erase')&&!q.an)draw(x,q)}
-    from=v.idx;c.style.zIndex=10*k+1;v.box.style.zIndex=10*k+2;v.ui.style.zIndex=10*vs.length+5;
+    from=v.idx;c.style.zIndex=10*k+1;v.box.style.zIndex=10*k+2;v.ui.style.zIndex=10*vs.length+5;if(v.rz)v.rz.style.zIndex=10*vs.length+5;
   });
   cv.style.zIndex=10*vs.length+1;
   frame();ensureAnim();
@@ -692,10 +724,12 @@ function wipeAt(a,b,first){
     const p=[a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n];let did=false;
     for(let i=pg.s.length-1;i>=0;i--){
       const o=pg.s[i];if(!o||o.k==='erase'||o.k==='img')continue;
-      let rep;
-      if(o.k==='text'&&typeof o.t==='string')rep=textErase(o,p);
-      else{if(!hitOne(o,p,true))continue;rep=isBigStroke(o)?cutStroke(o,p,tolOf(o)):[]}
+      let rep,sc=o,m=null;
+      if(o.pa){m=paMap(o.pa);if(!m||p[0]<m.cx||p[0]>m.cx+m.cw||p[1]<m.cy||p[1]>m.cy+m.ch)continue;sc=paScr(o,m)}
+      if(sc.k==='text'&&typeof sc.t==='string')rep=textErase(sc,p);
+      else{if(!hitOne(sc,p,true))continue;rep=isBigStroke(sc)?cutStroke(sc,p,tolOf(sc)):[]}
       if(!rep)continue;
+      if(m&&rep.length)rep=rep.map(q=>paUnits(q,m,o.pa));
       pg.s.splice(i,1,...rep);mv.bt.push({o,pos:i,rep});did=true;
     }
     /* الصور (بطاقات المكتبة) تُمحى فقط بلمسة مباشرة عليها وليس بالمرور فوقها */
@@ -707,7 +741,7 @@ function wipeAt(a,b,first){
 function hit(p){
   const ss=P().s;
   for(let i=ss.length-1;i>=0;i--){
-    const s=ss[i];if(s.k==='erase')continue;const tol=Math.max(12,s.w*(s.k==='hl'?2:1)+8);
+    const s=ss[i];if(s.k==='erase'||s.pa)continue;const tol=Math.max(12,s.w*(s.k==='hl'?2:1)+8);
     if(s.pts){const q=s.pts.length<2?[s.pts[0],s.pts[0]]:s.pts;for(let j=1;j<q.length;j++)if(segD(p,q[j-1],q[j])<tol)return i}
     else if(s.k==='img'){const[x0,y0,x1,y1]=s.a;if(p[0]>=Math.min(x0,x1)&&p[0]<=Math.max(x0,x1)&&p[1]>=Math.min(y0,y1)&&p[1]<=Math.max(y0,y1))return i}
     else if(s.a){if(shapeHit(s,p,tol))return i}
@@ -778,16 +812,16 @@ cv.addEventListener('pointermove',e=>{recPtr=[e.clientX,e.clientY];ptrMove(e);
 });
 const up=()=>{job=null;if(mv&&mv.m==='wipe'){const p0=P();if(mv.bt.length){(p0.dl||(p0.dl=[])).push({bt:mv.bt,at:p0.s.length});p0.dr=[];p0.r=[]}mv=null;rebuild(true);setCursor();return}if(mv){
   if(mv.m==='marq'){const x0=Math.min(mq.x0,mq.x1),x1=Math.max(mq.x0,mq.x1),y0=Math.min(mq.y0,mq.y1),y1=Math.max(mq.y0,mq.y1);
-    sel=(x1-x0<4&&y1-y0<4)?[]:P().s.filter(s=>{if(s.k==='erase')return false;const b=bbox(s),ow=Math.min(b[2],x1)-Math.max(b[0],x0),oh=Math.min(b[3],y1)-Math.max(b[1],y0);
+    sel=(x1-x0<4&&y1-y0<4)?[]:P().s.filter(s=>{if(s.k==='erase'||s.pa)return false;const b=bbox(s),ow=Math.min(b[2],x1)-Math.max(b[0],x0),oh=Math.min(b[3],y1)-Math.max(b[1],y0);
       /* لازم المربع يغطي معظم الشيء (60% فأكثر) مش مجرد يلمسه، عشان يتحدد المطلوب فقط */
       return ow>0&&oh>0&&ow*oh>=.6*(b[2]-b[0])*(b[3]-b[1])});mq=null;frame()}
-  if(mv.m==='move'||mv.m==='scale')rebuild(true);mv=null;setCursor();return}if(!cur)return;const s=cur;cur=null;commit(s)};
+  if(mv.m==='move'||mv.m==='scale')rebuild(true);mv=null;setCursor();return}if(!cur)return;const s=cur;cur=null;paTry(s);commit(s)};
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
 
 function textHit(p){
   const ss=P().s;
   for(let j=ss.length-1;j>=0;j--){
-    const s=ss[j];if(s.k!=='text')continue;
+    const s=ss[j];if(s.k!=='text'||s.pa)continue;
     const L=s.t.split('\n');ctx.font='700 '+s.w+'px '+FONT;
     const w=Math.max(...L.map(l=>ctx.measureText(l).width)),h=L.length*s.w*1.3;
     if(p[0]>=s.x-8&&p[0]<=s.x+w+8&&p[1]>=s.y-8&&p[1]<=s.y+h+8)return j;
@@ -800,7 +834,7 @@ function textAt(x,y,old){
   if(old)i.value=old.t;
   $('#wrap').appendChild(i);setTimeout(()=>{i.focus();if(old)i.select();else i.setSelectionRange(i.value.length,i.value.length)},0);
   let done2=false;
-  const done=()=>{if(done2)return;done2=true;const t=i.value.trim();i.remove();if(t)commit({k:'text',t,x:x+6,y:y+2,c:cc,w:fs})};
+  const done=()=>{if(done2)return;done2=true;const t=i.value.trim();i.remove();if(t){const o={k:'text',t,x:x+6,y:y+2,c:cc,w:fs};paTry(o);commit(o)}};
   i.onblur=done;i.onkeydown=e=>{if(e.key==='Escape'||(e.key==='Enter'&&!e.shiftKey)){e.preventDefault();done()}};
 }
 
@@ -1005,7 +1039,7 @@ function pageCanvas(i,wc){
   x.fillStyle=titleCol||ink;x.font='800 28px '+FONT;x.textAlign='center';x.textBaseline='middle';x.fillText($('#title').value,W/2,hh/2);
   {const vs=(p.v||[]).slice().sort((a,b)=>a.idx-b.idx),n=p.s.length;let from=0;
    const seg=to=>{const l=document.createElement('canvas');l.width=W*D;l.height=bh*D;const lx=l.getContext('2d');lx.scale(D,D);
-     for(let j=from;j<n;j++){const q=p.s[j];if(j<to||q.k==='erase')draw(lx,q)}x.drawImage(l,0,hh,W,bh);from=to};
+     for(let j=from;j<n;j++){const q=p.s[j];if(q.pa)continue;if(j<to||q.k==='erase')draw(lx,q)}x.drawImage(l,0,hh,W,bh);from=to};
    vs.forEach(v=>{seg(Math.min(v.idx,n));try{if(v.vid.readyState>=2)vPaint(x,v,v.x,hh+v.y)}catch(e){}});
    seg(n)}
   nameBar(x,$('#tn').value.trim(),W,hh+bh,fh,bg,ink);
@@ -1150,8 +1184,9 @@ function vAudio(){
 }
 const vList=()=>P().v||(P().v=[]);
 const vTime=t=>{t=Math.floor(t||0);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
-function vShift(i){vList().forEach(v=>{if(v.idx>i)v.idx--})}
-function vReidx(old){const keep=new Set(P().s);vList().forEach(v=>{let n=0;for(let i=0;i<Math.min(v.idx,old.length);i++)if(keep.has(old[i]))n++;v.idx=n})}
+const vAll=()=>[...vList(),...(P().wp||[])];
+function vShift(i){vAll().forEach(v=>{if(v.idx>i)v.idx--})}
+function vReidx(old){const keep=new Set(P().s);vAll().forEach(v=>{let n=0;for(let i=0;i<Math.min(v.idx,old.length);i++)if(keep.has(old[i]))n++;v.idx=n})}
 function vPlace(v){for(const e of[v.box,v.ui]){const b=e.style;b.left=v.x+'px';b.top=v.y+'px';b.width=v.w+'px';b.height=v.h+'px'}}
 /* رسم الفيديو داخل مربعه بدون تمطيط (للتسجيل واللقطة) */
 function vPaint(x,v,X,Y){
@@ -1190,12 +1225,13 @@ themeSw();setCursor();nav();size();
 let recFull=false;
 $('#recm').onclick=()=>{if(rc)return;recFull=!recFull;$('#recm').textContent=recFull?'🖥 تسجيل: الشاشة كاملة':'🎥 تسجيل: مبسّط'};
 /* ---------- فتح PDF / رابط / يوتيوب في لوحة عائمة ---------- */
-function wPlace(g){const[hd,bd,rz]=g.els;hd.style.left=bd.style.left=g.x+'px';hd.style.top=g.y+'px';hd.style.width=bd.style.width=g.w+'px';bd.style.top=(g.y+34)+'px';bd.style.height=(g.h-34)+'px';rz.style.left=(g.x+g.w-13)+'px';rz.style.top=(g.y+g.h-13)+'px';rz.style.display=g.fs?'none':''}
+function wPlace(g){if(g.pm&&paAny(g))sched(()=>rebuild(true));const[hd,bd,rz]=g.els;hd.style.left=bd.style.left=g.x+'px';hd.style.top=g.y+'px';hd.style.width=bd.style.width=g.w+'px';bd.style.top=(g.y+34)+'px';bd.style.height=(g.h-34)+'px';rz.style.left=(g.x+g.w-13)+'px';rz.style.top=(g.y+g.h-13)+'px';rz.style.display=g.fs?'none':''}
 const wInt=()=>$('#wrap').classList.toggle('webint',!tool&&(P().wp||[]).length>0);
 {const _sc=setCursor;setCursor=function(){_sc();wInt()};const _sv=showVids;showVids=function(){_sv();pages.forEach((p,i)=>(p.wp||[]).forEach(g=>g.els.forEach(e=>e.style.display=i===pi?'':'none')));wInt()}}
 function pdfFill(bd,doc,hd,g){
   bd.innerHTML='';const side=document.createElement('div'),main=document.createElement('div');side.className='pth';main.className='pm';bd.append(side,main);
   const N=doc.numPages,cs=[],ts=[];let z=1,cur=-1;
+  g.pm=main;g.pcs=cs;const rd=()=>{if(paAny(g))sched(()=>rebuild(true))};main.addEventListener('scroll',rd);try{new ResizeObserver(rd).observe(main)}catch(e){}
   const mk=(root,W0,mg)=>new IntersectionObserver(es=>es.forEach(async en=>{if(!en.isIntersecting)return;const c=en.target,o=en.target.parentNode.classList.contains('pm');(o?io:io2).unobserve(c);
     const pg=await doc.getPage(+c.dataset.n),v0=pg.getViewport({scale:1}),v=pg.getViewport({scale:(o?Math.max(main.clientWidth-16,1100)*z:240)/v0.width});
     c.width=v.width;c.height=v.height;await pg.render({canvasContext:c.getContext('2d'),viewport:v}).promise}),{root,rootMargin:mg});
@@ -1208,7 +1244,7 @@ function pdfFill(bd,doc,hd,g){
   hd.insertBefore(tools,hd.querySelector('.wf'));
   const pn=tools.querySelector('.pn'),zp=tools.querySelector('.zp');
   const go=n=>{n=Math.max(1,Math.min(N,n|0));if(cs[n-1])main.scrollTo({top:cs[n-1].offsetTop-8,behavior:'smooth'})};
-  const zoom=d=>{const k=main.scrollTop/(main.scrollHeight||1);z=Math.max(.5,Math.min(4,Math.round((z+d)*100)/100));main.style.setProperty('--z',z);zp.textContent=Math.round(z*100)+'%';main.scrollTop=k*main.scrollHeight;cs.forEach(c=>io.observe(c))};
+  const zoom=d=>{const k=main.scrollTop/(main.scrollHeight||1);z=Math.max(.5,Math.min(4,Math.round((z+d)*100)/100));main.style.setProperty('--z',z);zp.textContent=Math.round(z*100)+'%';main.scrollTop=k*main.scrollHeight;cs.forEach(c=>io.observe(c));rd()};
   function upd(){let k=0;const y=main.scrollTop+main.clientHeight/3;for(let i=0;i<cs.length;i++){if(cs[i].offsetTop<=y)k=i;else break}
     if(k!==cur&&ts[k]){if(ts[cur])ts[cur].classList.remove('on');cur=k;ts[k].classList.add('on');if(document.activeElement!==pn)pn.value=k+1;side.scrollTop=ts[k].offsetTop-side.clientHeight/2}}
   main.addEventListener('scroll',upd);
@@ -1230,14 +1266,16 @@ function openPanel(src,title,blob,pdf){
   hd.querySelector('span').textContent=title;
   const bd=document.createElement('div'),f=document.createElement('iframe'),rz=document.createElement('div');bd.className='wp';rz.className='wrz';
   f.allow='autoplay; fullscreen; encrypted-media; picture-in-picture';f.allowFullscreen=true;f.referrerPolicy='strict-origin-when-cross-origin';bd.classList.add('pv');if(pdf&&pdf.pptx)pptFill(bd,pdf.pptx,hd,g);else pdfFill(bd,pdf,hd,g);
-  g.els=[hd,bd,rz];
+  g.els=[hd,bd,rz];g.idx=pg.s.length;g.box=bd;g.ui=hd;g.rz=rz;
     hd.querySelector('.wf').onclick=()=>{if(!g.fs){g.sv={x:g.x,y:g.y,w:g.w,h:g.h};g.fs=true;g.x=0;g.y=st.scrollTop;g.w=W;g.h=st.clientHeight}else{Object.assign(g,g.sv);g.fs=false}wPlace(g);if(g.rs)setTimeout(g.rs,60)};
-  hd.querySelector('.wx').onclick=()=>{g.els.forEach(e=>e.remove());pg.wp.splice(pg.wp.indexOf(g),1);if(blob)URL.revokeObjectURL(src);wInt()};
+  hd.querySelector('.wx').onclick=()=>{g.dead=1;g.els.forEach(e=>e.remove());pg.wp.splice(pg.wp.indexOf(g),1);if(blob)URL.revokeObjectURL(src);
+    if(paAny(g)){const o=pg.s;pg.s=o.filter(q=>!(q.pa&&q.pa.g===g));pg.r=(pg.r||[]).filter(q=>!(q.pa&&q.pa.g===g));pg.dl=[];pg.dr=[];vReidx(o)}
+    wInt();rebuild(true)};
   hd.addEventListener('pointerdown',e=>{if(e.target.closest('button,input')||g.fs)return;hd.setPointerCapture(e.pointerId);const sx=e.clientX,sy=e.clientY,ox=g.x,oy=g.y;
     hd.onpointermove=ev=>{g.x=ox+ev.clientX-sx;g.y=Math.max(0,oy+ev.clientY-sy);wPlace(g)};hd.onpointerup=()=>{hd.onpointermove=null}});
   rz.addEventListener('pointerdown',e=>{e.preventDefault();rz.setPointerCapture(e.pointerId);const sx=e.clientX,sy=e.clientY,ow=g.w,oh=g.h;
     rz.onpointermove=ev=>{g.w=Math.max(300,ow+ev.clientX-sx);g.h=Math.max(200,oh+ev.clientY-sy);wPlace(g)};rz.onpointerup=()=>{rz.onpointermove=null;if(g.rs)g.rs()}});
-  g.els.forEach(e=>$('#wrap').appendChild(e));(pg.wp||(pg.wp=[])).push(g);wPlace(g);setTool(null);
+  g.els.forEach(e=>$('#wrap').appendChild(e));(pg.wp||(pg.wp=[])).push(g);wPlace(g);setTool(null);rebuild(true);
 }
 $('#pdfopen').onclick=()=>$('#pdffile').click();
 $('#pdffile').onchange=e=>{const f=e.target.files[0];if(f&&/\.pptx$/i.test(f.name))openPpt(f);else if(f&&/\.ppt$/i.test(f.name))alert('صيغة ppt القديمة غير مدعومة. افتحه في PowerPoint واحفظه بصيغة pptx أو PDF ثم أعد المحاولة.');else if(f)openPdf(f);e.target.value=''};
